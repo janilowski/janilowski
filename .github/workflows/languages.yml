@@ -1,0 +1,182 @@
+# Install as .github/workflows/languages.yml in janilowski/janilowski.
+# LANGUAGE_STATS_TOKEN is a fine-grained PAT with only Metadata (read).
+# After the first run, put ![Languages by code size](./languages.svg) in README.md.
+name: Profile languages
+
+'on':
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'  # 04:17 UTC
+
+permissions: {}
+concurrency: profile-languages
+
+jobs:
+  collect:
+    if: github.repository == 'janilowski/janilowski' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      shares: ${{ steps.count.outputs.shares }}
+    steps:
+      - name: Read language totals from GitHub
+        id: count
+        env:
+          METADATA_TOKEN: ${{ secrets.LANGUAGE_STATS_TOKEN }}
+        shell: python3 -I {0}
+        run: |
+          import json, os
+          from collections import Counter
+          from http.client import HTTPSConnection
+          from itertools import count
+          from urllib.parse import quote
+
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+          token = os.environ["METADATA_TOKEN"].strip()
+          if not token.startswith("github_pat_"):
+              raise SystemExit("Set LANGUAGE_STATS_TOKEN to a fine-grained personal access token.")
+          api = HTTPSConnection("api.github.com", timeout=30)
+          headers = {
+              "Authorization": "Bearer " + token,
+              "User-Agent": "profile-languages",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10",
+          }
+
+          def get(path):
+              api.request("GET", path, headers=headers)
+              response = api.getresponse()
+              if response.status != 200:
+                  # Public workflow logs must not contain URLs, repo names or response bodies.
+                  raise SystemExit(f"GitHub returned HTTP {response.status}. Check token expiry and access.")
+              return json.load(response), 'rel="next"' in response.getheader("Link", "")
+
+          def repositories():
+              # Include public projects even when only some private repos are selected.
+              for endpoint in ("/user/repos?affiliation=owner&visibility=private",
+                               f"/users/{owner}/repos?type=owner"):
+                  for page in count(1):
+                      repos, more = get(f"{endpoint}&per_page=100&page={page}")
+                      yield from repos
+                      if not more:
+                          break
+
+          totals, seen = Counter(), set()
+          private_code = False
+          for repo in repositories():
+              if repo["fork"] or repo["id"] in seen or repo["owner"]["login"].lower() != owner.lower():
+                  continue
+              seen.add(repo["id"])
+              languages, _ = get(f"/repos/{owner}/{quote(repo['name'], safe='')}/languages")
+              totals.update(languages)
+              if repo["private"] and sum(languages.values()) > 0:
+                  private_code = True
+          api.close()
+          if not private_code:
+              raise SystemExit("No private non-fork code detected. Check repository selection. Chart unchanged.")
+
+          # Send only rounded percentages to the publishing job, never repo names or byte counts.
+          total = sum(totals.values())
+          ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+          rows = [(name, size) for name, size in ranked[:8] if size * 1000 >= total]
+          if len(ranked) > len(rows):
+              rows = rows[:7]
+              rows.append(("Other", total - sum(size for _, size in rows)))
+          # Largest-remainder rounding keeps the displayed shares at exactly 100.0%.
+          parts = [divmod(size * 1000, total) for _, size in rows]
+          units = [whole for whole, _ in parts]
+          order = sorted(range(len(rows)), key=lambda i: -parts[i][1])
+          for i in order[:1000 - sum(units)]:
+              units[i] += 1
+          shares = [(name, n) for (name, _), n in zip(rows, units) if n]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("shares=" + json.dumps(shares), file=out)
+
+  publish:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write  # Built-in token, limited to the public profile repository.
+    steps:
+      - name: Update languages.svg only when the chart changes
+        env:
+          SHARES: ${{ needs.collect.outputs.shares }}
+          PROFILE_TOKEN: ${{ github.token }}
+        shell: python3 -I {0}
+        run: |
+          import base64, json, os
+          from html import escape
+          from http.client import HTTPSConnection
+
+          shares = json.loads(os.environ["SHARES"])
+          if not 1 <= len(shares) <= 8 or sum(n for _, n in shares) != 1000:
+              raise SystemExit("Invalid language shares.")
+          colors = {
+              "TypeScript": "#3178c6", "JavaScript": "#f1d74e", "Python": "#3572a5",
+              "Svelte": "#ff3e00", "Swift": "#f05138", "Jupyter Notebook": "#da5b0b",
+              "HTML": "#e34c26", "CSS": "#663399", "Shell": "#74b852", "Rust": "#ce8051",
+              "Go": "#00add8", "C": "#737a83", "C++": "#ed6491", "Other": "#939ca8",
+          }
+          fallback = ["#29878a", "#a46bd1", "#e08a48", "#438dcc", "#cb5270", "#74aa50", "#9284d0", "#448682"]
+          height = 60 + 28 * ((len(shares) + 1) // 2)
+          description = ", ".join(f"{escape(name)} {n/10:.1f}%" for name, n in shares)
+          marker = "<!-- Generated by Profile languages -->"
+          svg = [
+              marker,
+              f'<svg xmlns="http://www.w3.org/2000/svg" width="560" height="{height}" viewBox="0 0 560 {height}" role="img" aria-labelledby="title description">',
+              '<title id="title">Languages by code size</title>',
+              f'<desc id="description">{description}</desc>',
+              '<style>text{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#1f2328}'
+              '.slice{stroke:#fff;stroke-width:1px}.muted{fill:#59636e;font-variant-numeric:tabular-nums}.heading{font-weight:600;font-size:17px}'
+              '@media(prefers-color-scheme:dark){.slice{stroke:#0d1117}text{fill:#f0f6fc}.muted{fill:#a5b0bc}}</style>',
+              '<text x="0" y="19" class="heading">Languages</text>',
+              '<text x="560" y="19" text-anchor="end" class="muted">By code size</text>',
+              '<defs><clipPath id="bar"><rect y="34" width="560" height="10" rx="5"/></clipPath></defs>',
+          ]
+          offset = 0
+          for i, (name, n) in enumerate(shares):
+              color = colors.get(name, fallback[i])
+              x, y = 304 * (i % 2), 73 + 28 * (i // 2)
+              fit = ' textLength="180" lengthAdjust="spacingAndGlyphs"' if len(name) > 22 else ''
+              svg.extend([
+                  f'<rect class="slice" clip-path="url(#bar)" x="{offset * .56:.2f}" y="34" width="{n * .56:.2f}" height="10" fill="{color}"/>',
+                  f'<circle cx="{x+6}" cy="{y-5}" r="5" fill="{color}"/>',
+                  f'<text x="{x+21}" y="{y}"{fit}>{escape(name)}</text>',
+                  f'<text x="{x+256}" y="{y}" class="muted" text-anchor="end">{n/10:.1f}%</text>',
+              ])
+              offset += n
+          content = "\n".join(svg + ["</svg>", ""]).encode()
+
+          # No checkout or third-party actions. The only write is this file on main.
+          api = HTTPSConnection("api.github.com", timeout=30)
+          path = f"/repos/{os.environ['GITHUB_REPOSITORY']}/contents/languages.svg"
+          headers = {
+              "Authorization": "Bearer " + os.environ["PROFILE_TOKEN"],
+              "User-Agent": "profile-languages",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10",
+              "Content-Type": "application/json",
+          }
+          payload = {"message": "Update profile language chart", "branch": "main",
+                     "content": base64.b64encode(content).decode()}
+          api.request("GET", path + "?ref=main", headers=headers)
+          response = api.getresponse()
+          if response.status == 200:
+              current = json.load(response)
+              previous = base64.b64decode(current["content"])
+              if previous == content:
+                  print("Chart unchanged.")
+                  raise SystemExit(0)
+              if not previous.startswith(marker.encode()):
+                  raise SystemExit("Existing languages.svg was not generated by this workflow.")
+              payload["sha"] = current["sha"]
+          else:
+              response.read()
+              if response.status != 404:
+                  raise SystemExit(f"Cannot read the profile chart (HTTP {response.status}).")
+          api.request("PUT", path, json.dumps(payload), headers)
+          response = api.getresponse()
+          if response.status not in (200, 201):
+              raise SystemExit(f"Cannot update languages.svg (HTTP {response.status}). Check profile branch rules.")
+          print("Updated languages.svg on main.")
