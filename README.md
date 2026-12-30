@@ -18,6 +18,8 @@ Speeches, conference appearances: 📺 [Jan Iłowski @ YouTube](https://www.yout
 
 ---
 
+![Languages](./languages.svg)
+
 Inexhaustive, unordered list of software I use (and like to use) on a professional level:
 
 - GNU+Linux (Debian, Fedora)
