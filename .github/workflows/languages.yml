@@ -12,12 +12,14 @@ name: Profile languages
     paths: ['.github/workflows/languages.yml']
 
 permissions: {}
-concurrency: profile-languages
+concurrency:
+  group: profile-languages
+  cancel-in-progress: true  # A newer refresh supersedes a stale one.
 
 jobs:
   collect:
     if: github.repository == 'janilowski/janilowski' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     permissions:
       contents: read  # Built-in token for comparing the public profile SVG only.
@@ -284,7 +286,7 @@ jobs:
   publish:
     needs: collect
     if: needs.collect.outputs.image != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: write  # This token can write only to the profile repo.
