@@ -36,6 +36,7 @@ Inexhaustive, unordered list of software I use (and like to use) on a profession
 - CloudFlare (Workers, Pages, D1, R2)
 
 ---
+🌐 English · Polski · Deutsch · 日本語
 
 📧 [kontakt@janilowski.pl](mailto:kontakt@janilowski.pl)
 
